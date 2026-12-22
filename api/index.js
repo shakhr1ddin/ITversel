@@ -18,7 +18,7 @@ const gr = async (code) => J(await R("GET", "room:" + code));
 const sr = (r) => R("SET", "room:" + r.code, JSON.stringify(r), "EX", TTL);
 const sp = (code, p) => R("HSET", "pl:" + code, String(p.id), JSON.stringify(p));
 const isT = async (uid) => (await R("SISMEMBER", "teachers", String(uid))) === 1;
-const gkey = async () => E.GEMINI_API_KEY || J(await R("GET", "cfg"))?.gkey || "";
+const gkey = async () => J(await R("GET", "cfg"))?.gkey || E.GEMINI_API_KEY || "";
 
 /* ---------- Telegram ---------- */
 async function tg(method, params = {}) {
@@ -42,12 +42,18 @@ function authUser(initData) {
 const shuffle = (a) => { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
 const pct = (a, b) => (b ? Math.round((a / b) * 100) : 0), fmt = (ms) => (ms / 1000).toFixed(1).replace(".", ",");
 async function aiText(prompt, key) {
-  const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${GMODEL}:generateContent`, {
-    method: "POST", signal: AbortSignal.timeout(50000), headers: { "Content-Type": "application/json", "x-goog-api-key": key },
-    body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: { responseMimeType: "application/json", temperature: 0.8, maxOutputTokens: 8192 } })
-  });
-  const j = await r.json(); if (!r.ok) throw new Error(j.error?.message || "HTTP " + r.status);
-  return (j.candidates?.[0]?.content?.parts || []).map((p) => p.text || "").join("");
+  const vx = key.startsWith("AQ."), models = [...new Set([E.AI_MODEL, "gemini-flash-latest", "gemini-2.5-flash"].filter(Boolean))]; let err = "";
+  for (const m of models) {
+    try {
+      const r = await fetch(vx ? `https://aiplatform.googleapis.com/v1/publishers/google/models/${m}:generateContent` : `https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent`, {
+        method: "POST", signal: AbortSignal.timeout(45000), headers: { "Content-Type": "application/json", "x-goog-api-key": key },
+        body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: prompt }] }], generationConfig: { responseMimeType: "application/json", temperature: 0.8, maxOutputTokens: 8192 } })
+      });
+      const j = await r.json(); if (!r.ok) throw new Error(j.error?.message || "HTTP " + r.status);
+      return (j.candidates?.[0]?.content?.parts || []).map((p) => p.text || "").join("");
+    } catch (e) { err = err || e.message; if (e.name === "TimeoutError") break; }
+  }
+  throw new Error(err || "javob yo‘q");
 }
 const okQ = (x) => x && typeof x.q === "string" && Array.isArray(x.o) && x.o.length === 4 && x.o.every((s) => typeof s === "string" && s) && new Set(x.o).size === 4 && Number.isInteger(x.a) && x.a >= 0 && x.a < 4;
 async function genPool(topic, level, key) {
@@ -56,7 +62,7 @@ async function genPool(topic, level, key) {
       const txt = await aiText(`"${topic}" mavzusida 25 ta viktorina savoli yoz. Qiyinlik: ${LVTXT[level]}. Til: mavzuda boshqa til ko‘rsatilmagan bo‘lsa, o‘zbek tilida (lotin yozuvida). Har bir savolda 4 ta javob varianti va aniq bitta to‘g‘ri javob bo‘lsin. To‘g‘ri javob 100% to‘g‘ri bo‘lsin, ishonching komil bo‘lmagan savolni yozma. ` +
         (k ? "Mavzuning kam uchraydigan jihatlaridan tanla. " : "") + `Faqat JSON qaytar: {"savollar":[{"q":"savol","o":["A","B","C","D"],"a":0}]}, a to‘g‘ri javobning 0 dan 3 gacha raqami.`, key);
       return JSON.parse(txt.slice(txt.indexOf("{"), txt.lastIndexOf("}") + 1)).savollar || [];
-    } catch (e) { console.error("AI xatosi:", e.message); return []; }
+    } catch (e) { console.error("AI xatosi:", e.message); genPool.err = genPool.err || e.message; return []; }
   };
   const out = [], seen = new Set();
   for (const x of (await Promise.all([part(0), part(1)])).flat()) if (okQ(x) && !seen.has(x.q)) { seen.add(x.q); out.push({ t: topic, q: x.q, o: x.o, a: x.a }); }
@@ -150,7 +156,7 @@ const A = {
   create: T(async (c, j) => {
     const topic = String(j.topic || "").trim().slice(0, 80), level = Math.min(2, Math.max(0, Number(j.level) || 0)), secs = Math.min(120, Math.max(5, Number(j.secs) || 20)), key = await gkey();
     let pool = [], note = "";
-    if (topic && key) { pool = await genPool(topic, level, key); if (pool.length < 5) { pool = []; note = "Sun’iy intellekt savol yarata olmadi (kalit yoki model tekshiring), tayyor baza ishlatilmoqda."; } }
+    if (topic && key) { genPool.err = ""; pool = await genPool(topic, level, key); if (pool.length < 5) { pool = []; note = "Sun’iy intellekt ishlamadi" + (genPool.err ? ": " + String(genPool.err).slice(0, 160) : "") + ". Tayyor baza ishlatilmoqda."; } }
     else if (topic) note = "API kalit kiritilmagan, tayyor savollar bazasi (aralash mavzu) ishlatilmoqda.";
     const bank = !pool.length; if (bank) pool = bankPool();
     let code; do { code = String(Math.floor(10000 + Math.random() * 90000)); } while (await R("EXISTS", "room:" + code));
